@@ -25,6 +25,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -63,6 +65,9 @@ class MainActivity : ComponentActivity() {
     private var requestedUrl = WebPolicy.HOME
     private var pageStatus by mutableStateOf("กำลังเชื่อมต่อ")
     private var useLightSite by mutableStateOf(false)
+    private var desktopSite by mutableStateOf(false)
+    private var smokeMode: String? = null
+    private var defaultUserAgent = ""
     private var showSettings by mutableStateOf(false)
     private var darkChoice by mutableIntStateOf(0)
     private var fileCallback: ValueCallback<Array<Uri>>? = null
@@ -85,10 +90,26 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         savedBrowser = savedInstanceState?.getBundle("browser")
-        useLightSite = getPreferences(MODE_PRIVATE).getBoolean("lightSite", true)
+        useLightSite = getPreferences(MODE_PRIVATE).getBoolean("lightSiteV2", false)
+        desktopSite = getPreferences(MODE_PRIVATE).getBoolean("desktopSite", false)
+        // Only a debug APK accepts a fixed, non-secret startup mode for the clean emulator.
+        if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            smokeMode = intent.getStringExtra("smoke_mode")?.takeIf { it in setOf("auto", "mobile", "desktop", "login") }
+        }
+        if (smokeMode != null) {
+            useLightSite = false
+            desktopSite = smokeMode == "desktop"
+            savedBrowser = null
+        }
         softwareRendering = getPreferences(MODE_PRIVATE).getBoolean("softwareRendering", false)
         pageUrl = savedInstanceState?.getString("url")?.takeIf(WebPolicy::trusted) ?: WebPolicy.HOME
-        if (savedInstanceState == null && useLightSite) pageUrl = "https://web.facebook.com/"
+        if (savedInstanceState == null) pageUrl = when {
+            smokeMode == "login" -> "https://www.facebook.com/login/"
+            smokeMode == "mobile" -> "https://m.facebook.com/"
+            desktopSite -> "https://www.facebook.com/"
+            useLightSite -> "https://web.facebook.com/"
+            else -> "https://facebook.com/"
+        }
         requestedUrl = pageUrl
         selected = Tab.entries.firstOrNull { it.name == savedInstanceState?.getString("tab") } ?: Tab.HOME
         darkChoice = getPreferences(MODE_PRIVATE).getInt("theme", 0)
@@ -129,7 +150,7 @@ class MainActivity : ComponentActivity() {
                         color = if (selected == Tab.HOME) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.headlineSmall) },
                     actions = {
-                        IconButton(onClick = { openPage(if (useLightSite) WebPolicy.SEARCH.replace("https://m.facebook.com/", "https://web.facebook.com/") else WebPolicy.SEARCH) }) {
+                        IconButton(onClick = { openPage(siteUrl(WebPolicy.SEARCH)) }) {
                             Icon(Icons.Default.Search, contentDescription = "ค้นหา")
                         }
                         IconButton(onClick = { navigate(Tab.MESSAGES) }) {
@@ -170,7 +191,7 @@ class MainActivity : ComponentActivity() {
                 }
                 error?.let { message ->
                     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center,
+                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(Icons.Default.CloudOff, null, modifier = Modifier.size(48.dp))
                             Spacer(Modifier.height(16.dp))
@@ -178,8 +199,11 @@ class MainActivity : ComponentActivity() {
                             Text(message, modifier = Modifier.padding(vertical = 12.dp))
                             Text(pageStatus, style = MaterialTheme.typography.bodySmall)
                             Button(onClick = { openPage(requestedUrl) }) { Text("ลองอีกครั้ง") }
-                            TextButton(onClick = { switchSite() }) {
-                                Text(if (useLightSite) "ลองเว็บไซต์หลัก" else "ลองเว็บไซต์แบบเบา")
+                            TextButton(onClick = { changeSite(!desktopSite, false) }) {
+                                Text(if (desktopSite) "กลับไปโหมดมือถือ" else "ลองเว็บไซต์เดสก์ท็อป")
+                            }
+                            TextButton(onClick = { changeSite(false, !useLightSite) }) {
+                                Text(if (useLightSite) "ลองเว็บไซต์หลัก" else "ลองเว็บไซต์ทางเลือก")
                             }
                             TextButton(onClick = { openPage("https://www.facebook.com/login/") }) { Text("เปิดหน้าเข้าสู่ระบบ Facebook") }
                             TextButton(onClick = { showEngineTest() }) { Text("ทดสอบ WebView") }
@@ -194,7 +218,7 @@ class MainActivity : ComponentActivity() {
         }
         if (showSettings) {
             ModalBottomSheet(onDismissRequest = { showSettings = false }) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 32.dp),
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("ตั้งค่า SocialNative", style = MaterialTheme.typography.headlineSmall)
                     Text("ธีมของแอป")
@@ -207,9 +231,20 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     HorizontalDivider()
-                    Text("เว็บไซต์: " + if (useLightSite) "แบบเบา" else "แบบปกติ")
-                    TextButton(onClick = { showSettings = false; switchSite() }) {
-                        Text(if (useLightSite) "เปลี่ยนเป็นเว็บไซต์ปกติ" else "เปลี่ยนเป็นเว็บไซต์แบบเบา")
+                    Text("โหมดเว็บไซต์: " + when {
+                        desktopSite -> "เดสก์ท็อป"
+                        useLightSite -> "ทางเลือก"
+                        else -> "มือถือ (อัตโนมัติ)"
+                    })
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("เว็บไซต์เดสก์ท็อป", modifier = Modifier.weight(1f))
+                        Switch(checked = desktopSite, onCheckedChange = {
+                            showSettings = false
+                            changeSite(it, false)
+                        })
+                    }
+                    TextButton(onClick = { showSettings = false; changeSite(false, !useLightSite) }) {
+                        Text(if (useLightSite) "เปลี่ยนเป็นเว็บไซต์หลัก" else "ลองเว็บไซต์ทางเลือก")
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("แสดงผลด้วยซอฟต์แวร์", modifier = Modifier.weight(1f))
@@ -219,7 +254,7 @@ class MainActivity : ComponentActivity() {
                         })
                     }
                     TextButton(onClick = { showSettings = false; showEngineTest() }) { Text("ทดสอบ WebView และอินเทอร์เน็ต") }
-                    Text("รุ่นแก้จอขาว 0.1.1 • WebView: " + (WebView.getCurrentWebViewPackage()?.versionName ?: "ไม่ทราบ") +
+                    Text("รุ่นทดสอบความเข้ากันได้ 0.1.2 • WebView: " + (WebView.getCurrentWebViewPackage()?.versionName ?: "ไม่ทราบ") +
                         " • " + pageStatus, style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = {
                         browser?.clearCache(true)
@@ -239,17 +274,44 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun navigate(tab: Tab) {
-        selected = tab
-        openPage(if (useLightSite)
-            tab.url.replace("https://m.facebook.com/", "https://web.facebook.com/")
-                .replace("https://www.facebook.com/", "https://web.facebook.com/") else tab.url)
+    private fun siteUrl(url: String): String = when {
+        desktopSite -> url.replace("https://m.facebook.com/", "https://www.facebook.com/")
+        useLightSite -> url.replace("https://m.facebook.com/", "https://web.facebook.com/")
+            .replace("https://www.facebook.com/", "https://web.facebook.com/")
+        url == WebPolicy.HOME -> "https://facebook.com/"
+        else -> url
     }
 
-    private fun switchSite() {
-        useLightSite = !useLightSite
-        getPreferences(MODE_PRIVATE).edit().putBoolean("lightSite", useLightSite).apply()
+    private fun navigate(tab: Tab) {
+        selected = tab
+        openPage(siteUrl(tab.url))
+    }
+
+    private fun changeSite(desktop: Boolean, alternative: Boolean) {
+        desktopSite = desktop
+        useLightSite = alternative
+        getPreferences(MODE_PRIVATE).edit().putBoolean("desktopSite", desktop)
+            .putBoolean("lightSiteV2", alternative).apply()
+        browser?.let { applyBrowserMode(it) }
         navigate(selected)
+    }
+
+    private fun applyBrowserMode(view: WebView) {
+        // Use the actual engine version. Desktop mode is an explicit layout preference.
+        val chromeVersion = Regex("Chrome/([0-9.]+)").find(defaultUserAgent)?.groupValues?.get(1)
+        view.settings.apply {
+            userAgentString = if (desktopSite && chromeVersion != null)
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeVersion Safari/537.36"
+            else defaultUserAgent
+            useWideViewPort = true
+            loadWithOverviewMode = desktopSite
+            builtInZoomControls = desktopSite
+            displayZoomControls = false
+        }
+    }
+
+    private fun smokeLog(message: String) {
+        if (smokeMode != null) android.util.Log.i("SocialNativeSmoke", message)
     }
 
     private fun startLoad(view: WebView, url: String) {
@@ -258,6 +320,7 @@ class MainActivity : ComponentActivity() {
         pageLoadProgress = 0
         error = null
         pageStatus = "กำลังโหลด " + (Uri.parse(url).host ?: "Facebook")
+        smokeLog("start host=" + Uri.parse(url).host + " desktop=" + desktopSite)
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
         handler.postDelayed({
             if (browser === view && token == loadSequence && !visibleContent && error == null) {
@@ -288,11 +351,13 @@ class MainActivity : ComponentActivity() {
             "(function(){var b=document.body;if(!b)return false;var r=b.getBoundingClientRect();if(r.width<2||r.height<2)return false;var a=b.querySelectorAll('input,button,img,video,canvas,[role=button],p,a,h1,h2,span');for(var i=0;i<Math.min(a.length,1200);i++){var e=a[i],q=e.getBoundingClientRect(),s=getComputedStyle(e);if(q.width>4&&q.height>4&&q.bottom>0&&q.right>0&&q.top<innerHeight&&q.left<innerWidth&&s.display!='none'&&s.visibility=='visible'&&s.opacity!='0'&&(e.innerText&&e.innerText.trim()||/^(INPUT|IMG|VIDEO|CANVAS|BUTTON)$/.test(e.tagName)))return true;}return false;})()"
         ) { result ->
             if (browser !== view || token != loadSequence || error != null) return@evaluateJavascript
+            smokeLog("content=" + (result == "true") + " final=" + finalCheck + " size=" + view.width + "x" + view.height)
             if (result == "true") {
                 view.postVisualStateCallback(token, object : WebView.VisualStateCallback() {
                     override fun onComplete(requestId: Long) {
                         if (browser !== view || requestId != loadSequence || error != null) return
                         visibleContent = true
+                        smokeLog("visual_ready")
                         pageStatus = "WebView พร้อมวาดเนื้อหา (หากยังขาว ให้ทดสอบการแสดงผล)"
                         view.invalidate()
                     }
@@ -320,6 +385,7 @@ class MainActivity : ComponentActivity() {
     private fun createBrowser(): WebView {
         val view = WebView(this)
         browser = view
+        defaultUserAgent = view.settings.userAgentString
         view.setBackgroundColor(AndroidColor.WHITE)
         view.setLayerType(if (softwareRendering) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_NONE, null)
         view.settings.apply {
@@ -338,6 +404,7 @@ class MainActivity : ComponentActivity() {
             builtInZoomControls = false
             displayZoomControls = false
         }
+        applyBrowserMode(view)
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(view, false)
@@ -362,6 +429,7 @@ class MainActivity : ComponentActivity() {
             override fun onPageFinished(v: WebView, url: String?) {
                 if (browser !== v) return
                 pageLoadProgress = 100
+                smokeLog("finished host=" + Uri.parse(url.orEmpty()).host)
                 CookieManager.getInstance().flush()
                 if (error != null) return
                 val token = loadSequence
@@ -371,6 +439,7 @@ class MainActivity : ComponentActivity() {
             }
             override fun onReceivedError(v: WebView, request: WebResourceRequest, failure: WebResourceError) {
                 if (request.isForMainFrame) {
+                    smokeLog("network_error=" + failure.errorCode)
                     pageStatus = "WebView error " + failure.errorCode
                     error = "ตรวจสอบอินเทอร์เน็ตและลองใหม่"
                     pageLoadProgress = 100
@@ -378,6 +447,7 @@ class MainActivity : ComponentActivity() {
             }
             override fun onReceivedHttpError(v: WebView, request: WebResourceRequest, response: android.webkit.WebResourceResponse) {
                 if (request.isForMainFrame && response.statusCode >= 400) {
+                    smokeLog("http_error=" + response.statusCode)
                     pageStatus = "HTTP " + response.statusCode
                     error = "เว็บไซต์ไม่สามารถแสดงหน้านี้ได้"
                     pageLoadProgress = 100
