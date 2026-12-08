@@ -83,7 +83,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         savedBrowser = savedInstanceState?.getBundle("browser")
-        useLightSite = getPreferences(MODE_PRIVATE).getBoolean("lightSite", false)
+        useLightSite = getPreferences(MODE_PRIVATE).getBoolean("lightSite", true)
         pageUrl = savedInstanceState?.getString("url")?.takeIf(WebPolicy::trusted) ?: WebPolicy.HOME
         if (savedInstanceState == null && useLightSite) pageUrl = "https://web.facebook.com/"
         requestedUrl = pageUrl
@@ -126,7 +126,7 @@ class MainActivity : ComponentActivity() {
                         color = if (selected == Tab.HOME) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.headlineSmall) },
                     actions = {
-                        IconButton(onClick = { openPage(WebPolicy.SEARCH) }) {
+                        IconButton(onClick = { openPage(if (useLightSite) WebPolicy.SEARCH.replace("https://m.facebook.com/", "https://web.facebook.com/") else WebPolicy.SEARCH) }) {
                             Icon(Icons.Default.Search, contentDescription = "ค้นหา")
                         }
                         IconButton(onClick = { navigate(Tab.MESSAGES) }) {
@@ -223,8 +223,9 @@ class MainActivity : ComponentActivity() {
 
     private fun navigate(tab: Tab) {
         selected = tab
-        openPage(if (useLightSite && tab != Tab.MESSAGES)
-            tab.url.replace("https://m.facebook.com/", "https://web.facebook.com/") else tab.url)
+        openPage(if (useLightSite)
+            tab.url.replace("https://m.facebook.com/", "https://web.facebook.com/")
+                .replace("https://www.facebook.com/", "https://web.facebook.com/") else tab.url)
     }
 
     private fun switchSite() {
