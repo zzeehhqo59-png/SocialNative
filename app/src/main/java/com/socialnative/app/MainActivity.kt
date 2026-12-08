@@ -56,6 +56,11 @@ class MainActivity : ComponentActivity() {
     private var pageLoadProgress by mutableIntStateOf(0)
     private var error by mutableStateOf<String?>(null)
     private var generation by mutableIntStateOf(0)
+    private var loadSequence = 0L
+    private var visibleContent = false
+    private var requestedUrl = WebPolicy.HOME
+    private var pageStatus by mutableStateOf("กำลังเชื่อมต่อ")
+    private var useLightSite by mutableStateOf(false)
     private var showSettings by mutableStateOf(false)
     private var darkChoice by mutableIntStateOf(0)
     private var fileCallback: ValueCallback<Array<Uri>>? = null
@@ -78,7 +83,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         savedBrowser = savedInstanceState?.getBundle("browser")
+        useLightSite = getPreferences(MODE_PRIVATE).getBoolean("lightSite", false)
         pageUrl = savedInstanceState?.getString("url")?.takeIf(WebPolicy::trusted) ?: WebPolicy.HOME
+        if (savedInstanceState == null && useLightSite) pageUrl = "https://web.facebook.com/"
+        requestedUrl = pageUrl
         selected = Tab.entries.firstOrNull { it.name == savedInstanceState?.getString("tab") } ?: Tab.HOME
         darkChoice = getPreferences(MODE_PRIVATE).getInt("theme", 0)
         WebView.setWebContentsDebuggingEnabled(false)
@@ -147,6 +155,12 @@ class MainActivity : ComponentActivity() {
                 if (pageLoadProgress in 0..99 && error == null) {
                     LinearProgressIndicator(progress = { pageLoadProgress / 100f },
                         modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter))
+                    if (!visibleContent && pageLoadProgress < 100) {
+                        Surface(Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.surface,
+                            shape = MaterialTheme.shapes.medium) {
+                            Text("กำลังโหลด Facebook…", modifier = Modifier.padding(16.dp))
+                        }
+                    }
                 }
                 error?.let { message ->
                     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -156,8 +170,13 @@ class MainActivity : ComponentActivity() {
                             Spacer(Modifier.height(16.dp))
                             Text("ไม่สามารถเปิดหน้านี้ได้", style = MaterialTheme.typography.titleLarge)
                             Text(message, modifier = Modifier.padding(vertical = 12.dp))
-                            Button(onClick = { error = null; openPage(pageUrl) }) { Text("ลองอีกครั้ง") }
-                            TextButton(onClick = { navigate(Tab.HOME) }) { Text("กลับหน้าหลัก") }
+                            Text(pageStatus, style = MaterialTheme.typography.bodySmall)
+                            Button(onClick = { openPage(requestedUrl) }) { Text("ลองอีกครั้ง") }
+                            TextButton(onClick = { switchSite() }) {
+                                Text(if (useLightSite) "ลองเว็บไซต์หลัก" else "ลองเว็บไซต์แบบเบา")
+                            }
+                            TextButton(onClick = { openPage("https://www.facebook.com/login/") }) { Text("เปิดหน้าเข้าสู่ระบบ Facebook") }
+                            TextButton(onClick = { confirmExternal(Uri.parse(requestedUrl)) }) { Text("ตรวจสอบด้วยเบราว์เซอร์ของเครื่อง") }
                         }
                     }
                 }
@@ -178,6 +197,12 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     HorizontalDivider()
+                    Text("เว็บไซต์: " + if (useLightSite) "แบบเบา" else "แบบปกติ")
+                    TextButton(onClick = { showSettings = false; switchSite() }) {
+                        Text(if (useLightSite) "เปลี่ยนเป็นเว็บไซต์ปกติ" else "เปลี่ยนเป็นเว็บไซต์แบบเบา")
+                    }
+                    Text("WebView: " + (WebView.getCurrentWebViewPackage()?.versionName ?: "ไม่ทราบ") +
+                        " • " + pageStatus, style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = {
                         browser?.clearCache(true)
                         showSettings = false
@@ -185,7 +210,7 @@ class MainActivity : ComponentActivity() {
                     }) { Text("ล้างแคช (ไม่ออกจากบัญชี)") }
                     TextButton(onClick = {
                         showSettings = false
-                        openPage(pageUrl)
+                        openPage(requestedUrl)
                     }) { Text("โหลดหน้าปัจจุบันใหม่") }
                     Text("แอปอิสระที่ไม่เกี่ยวข้องกับ Meta • ข้อมูลบัญชีอยู่ในเว็บไซต์จริง",
                         style = MaterialTheme.typography.bodySmall)
@@ -197,27 +222,79 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun navigate(tab: Tab) {
-        if (selected == tab && error == null) return
         selected = tab
-        openPage(tab.url)
+        openPage(if (useLightSite && tab != Tab.MESSAGES)
+            tab.url.replace("https://m.facebook.com/", "https://web.facebook.com/") else tab.url)
+    }
+
+    private fun switchSite() {
+        useLightSite = !useLightSite
+        getPreferences(MODE_PRIVATE).edit().putBoolean("lightSite", useLightSite).apply()
+        navigate(selected)
+    }
+
+    private fun startLoad(view: WebView, url: String) {
+        val token = ++loadSequence
+        visibleContent = false
+        pageLoadProgress = 0
+        error = null
+        pageStatus = "กำลังโหลด " + (Uri.parse(url).host ?: "Facebook")
+        view.postDelayed({
+            if (browser === view && token == loadSequence && !visibleContent && error == null) {
+                checkPageContent(view, token, true)
+            }
+        }, 30_000L)
+    }
+
+    private fun checkPageContent(view: WebView, token: Long, finalCheck: Boolean) {
+        if (browser !== view || token != loadSequence || error != null) return
+        if (!WebPolicy.trusted(view.url.orEmpty())) {
+            if (finalCheck) {
+                pageStatus = "ไม่พบหน้าเว็บไซต์ที่เชื่อถือได้"
+                error = "เว็บไซต์ยังไม่แสดงเนื้อหา กรุณาลองใหม่"
+                pageLoadProgress = 100
+            }
+            return
+        }
+        // Read only a boolean about document visibility; never read or export account data.
+        view.evaluateJavascript(
+            "(function(){var b=document.body;if(!b)return false;return !!(b.innerText.trim().length || b.querySelector('input,button,img,video,canvas,[role=button]'));})()"
+        ) { result ->
+            if (browser !== view || token != loadSequence || error != null) return@evaluateJavascript
+            if (result == "true") {
+                visibleContent = true
+                pageStatus = "พบเนื้อหาของเว็บไซต์"
+            } else if (finalCheck) {
+                pageStatus = "หน้าเว็บว่าง หรือโหลดไม่ครบ"
+                error = "Facebook ยังไม่แสดงเนื้อหา ลองเปลี่ยนเว็บไซต์หรือตรวจสอบ Android System WebView"
+                pageLoadProgress = 100
+            }
+        }
     }
 
     private fun openPage(url: String) {
         if (!WebPolicy.trusted(url)) return
-        error = null
-        pageLoadProgress = 0
+        requestedUrl = url
         pageUrl = url
-        browser?.loadUrl(url)
+        browser?.let {
+            it.stopLoading()
+            startLoad(it, url)
+            it.loadUrl(url)
+        }
     }
 
     @Suppress("SetJavaScriptEnabled")
     private fun createBrowser(): WebView {
         val view = WebView(this)
         browser = view
-        view.setBackgroundColor(AndroidColor.TRANSPARENT)
+        view.setBackgroundColor(AndroidColor.WHITE)
+        view.setLayerType(View.LAYER_TYPE_NONE, null)
         view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            useWideViewPort = true
+            loadWithOverviewMode = false
+            loadsImagesAutomatically = true
             allowFileAccess = false
             allowContentAccess = false
             mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -243,23 +320,32 @@ class MainActivity : ComponentActivity() {
             override fun onPageStarted(v: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 if (url != null && WebPolicy.trusted(url)) {
                     pageUrl = url
-                    error = null
-                    pageLoadProgress = 0
+                    startLoad(v, url)
                 }
             }
+            override fun onPageCommitVisible(v: WebView, url: String?) {
+                if (browser === v && error == null) checkPageContent(v, loadSequence, false)
+            }
             override fun onPageFinished(v: WebView, url: String?) {
+                if (browser !== v) return
                 pageLoadProgress = 100
                 CookieManager.getInstance().flush()
+                if (error != null) return
+                val token = loadSequence
+                v.postDelayed({ checkPageContent(v, token, false) }, 1200L)
+                v.postDelayed({ if (!visibleContent) checkPageContent(v, token, true) }, 8000L)
             }
             override fun onReceivedError(v: WebView, request: WebResourceRequest, failure: WebResourceError) {
                 if (request.isForMainFrame) {
+                    pageStatus = "WebView error " + failure.errorCode
                     error = "ตรวจสอบอินเทอร์เน็ตและลองใหม่"
                     pageLoadProgress = 100
                 }
             }
             override fun onReceivedHttpError(v: WebView, request: WebResourceRequest, response: android.webkit.WebResourceResponse) {
-                if (request.isForMainFrame && response.statusCode >= 500) {
-                    error = "เซิร์ฟเวอร์ไม่พร้อมใช้งาน"
+                if (request.isForMainFrame && response.statusCode >= 400) {
+                    pageStatus = "HTTP " + response.statusCode
+                    error = "เว็บไซต์ไม่สามารถแสดงหน้านี้ได้"
                     pageLoadProgress = 100
                 }
             }
@@ -312,7 +398,13 @@ class MainActivity : ComponentActivity() {
         val previous = savedBrowser
         savedBrowser = null
         if (previous == null || view.restoreState(previous) == null) {
-            view.loadUrl(pageUrl.takeIf(WebPolicy::trusted) ?: WebPolicy.HOME)
+            val initial = pageUrl.takeIf(WebPolicy::trusted) ?: WebPolicy.HOME
+            startLoad(view, initial)
+            view.loadUrl(initial)
+        } else {
+            startLoad(view, pageUrl)
+            val token = loadSequence
+            view.postDelayed({ checkPageContent(view, token, false) }, 1500L)
         }
         return view
     }
