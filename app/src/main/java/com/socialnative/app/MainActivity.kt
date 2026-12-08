@@ -53,7 +53,7 @@ class MainActivity : ComponentActivity() {
     private var savedBrowser: Bundle? = null
     private var selected by mutableStateOf(Tab.HOME)
     private var pageUrl by mutableStateOf(WebPolicy.HOME)
-    private var progress by mutableIntStateOf(0)
+    private var pageLoadProgress by mutableIntStateOf(0)
     private var error by mutableStateOf<String?>(null)
     private var generation by mutableIntStateOf(0)
     private var showSettings by mutableStateOf(false)
@@ -144,8 +144,8 @@ class MainActivity : ComponentActivity() {
                 key(generation) {
                     AndroidView(factory = { createBrowser() }, modifier = Modifier.fillMaxSize())
                 }
-                if (progress in 0..99 && error == null) {
-                    LinearProgressIndicator(progress = { progress / 100f },
+                if (pageLoadProgress in 0..99 && error == null) {
+                    LinearProgressIndicator(progress = { pageLoadProgress / 100f },
                         modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter))
                 }
                 error?.let { message ->
@@ -205,7 +205,7 @@ class MainActivity : ComponentActivity() {
     private fun openPage(url: String) {
         if (!WebPolicy.trusted(url)) return
         error = null
-        progress = 0
+        pageLoadProgress = 0
         pageUrl = url
         browser?.loadUrl(url)
     }
@@ -244,23 +244,23 @@ class MainActivity : ComponentActivity() {
                 if (url != null && WebPolicy.trusted(url)) {
                     pageUrl = url
                     error = null
-                    progress = 0
+                    pageLoadProgress = 0
                 }
             }
             override fun onPageFinished(v: WebView, url: String?) {
-                progress = 100
+                pageLoadProgress = 100
                 CookieManager.getInstance().flush()
             }
             override fun onReceivedError(v: WebView, request: WebResourceRequest, failure: WebResourceError) {
                 if (request.isForMainFrame) {
                     error = "ตรวจสอบอินเทอร์เน็ตและลองใหม่"
-                    progress = 100
+                    pageLoadProgress = 100
                 }
             }
             override fun onReceivedHttpError(v: WebView, request: WebResourceRequest, response: android.webkit.WebResourceResponse) {
                 if (request.isForMainFrame && response.statusCode >= 500) {
                     error = "เซิร์ฟเวอร์ไม่พร้อมใช้งาน"
-                    progress = 100
+                    pageLoadProgress = 100
                 }
             }
             override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -274,7 +274,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         view.webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(v: WebView, value: Int) { progress = value }
+            override fun onProgressChanged(v: WebView, value: Int) { pageLoadProgress = value }
             override fun onShowFileChooser(v: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
                 if (!WebPolicy.trusted(v.url.orEmpty())) { callback.onReceiveValue(null); return true }
                 fileCallback?.onReceiveValue(null)
