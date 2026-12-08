@@ -57,7 +57,9 @@ class MainActivity : ComponentActivity() {
     private var error by mutableStateOf<String?>(null)
     private var generation by mutableIntStateOf(0)
     private var loadSequence = 0L
-    private var visibleContent = false
+    private var visibleContent by mutableStateOf(false)
+    private var softwareRendering by mutableStateOf(false)
+    private var engineDialog: AlertDialog? = null
     private var requestedUrl = WebPolicy.HOME
     private var pageStatus by mutableStateOf("กำลังเชื่อมต่อ")
     private var useLightSite by mutableStateOf(false)
@@ -84,6 +86,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         savedBrowser = savedInstanceState?.getBundle("browser")
         useLightSite = getPreferences(MODE_PRIVATE).getBoolean("lightSite", true)
+        softwareRendering = getPreferences(MODE_PRIVATE).getBoolean("softwareRendering", false)
         pageUrl = savedInstanceState?.getString("url")?.takeIf(WebPolicy::trusted) ?: WebPolicy.HOME
         if (savedInstanceState == null && useLightSite) pageUrl = "https://web.facebook.com/"
         requestedUrl = pageUrl
@@ -152,13 +155,16 @@ class MainActivity : ComponentActivity() {
                 key(generation) {
                     AndroidView(factory = { createBrowser() }, modifier = Modifier.fillMaxSize())
                 }
-                if (pageLoadProgress in 0..99 && error == null) {
+                if ((!visibleContent || pageLoadProgress in 0..99) && error == null) {
                     LinearProgressIndicator(progress = { pageLoadProgress / 100f },
                         modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter))
-                    if (!visibleContent && pageLoadProgress < 100) {
+                    if (!visibleContent) {
                         Surface(Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.surface,
                             shape = MaterialTheme.shapes.medium) {
-                            Text("กำลังโหลด Facebook…", modifier = Modifier.padding(16.dp))
+                            Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("กำลังโหลด Facebook…")
+                                TextButton(onClick = { showSettings = true }) { Text("ตรวจสอบการโหลด") }
+                            }
                         }
                     }
                 }
@@ -176,6 +182,10 @@ class MainActivity : ComponentActivity() {
                                 Text(if (useLightSite) "ลองเว็บไซต์หลัก" else "ลองเว็บไซต์แบบเบา")
                             }
                             TextButton(onClick = { openPage("https://www.facebook.com/login/") }) { Text("เปิดหน้าเข้าสู่ระบบ Facebook") }
+                            TextButton(onClick = { showEngineTest() }) { Text("ทดสอบ WebView") }
+                            TextButton(onClick = { toggleRendering(); openPage(requestedUrl) }) {
+                                Text(if (softwareRendering) "ลองใช้ GPU" else "ลองแสดงผลด้วยซอฟต์แวร์")
+                            }
                             TextButton(onClick = { confirmExternal(Uri.parse(requestedUrl)) }) { Text("ตรวจสอบด้วยเบราว์เซอร์ของเครื่อง") }
                         }
                     }
@@ -201,7 +211,15 @@ class MainActivity : ComponentActivity() {
                     TextButton(onClick = { showSettings = false; switchSite() }) {
                         Text(if (useLightSite) "เปลี่ยนเป็นเว็บไซต์ปกติ" else "เปลี่ยนเป็นเว็บไซต์แบบเบา")
                     }
-                    Text("WebView: " + (WebView.getCurrentWebViewPackage()?.versionName ?: "ไม่ทราบ") +
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("แสดงผลด้วยซอฟต์แวร์", modifier = Modifier.weight(1f))
+                        Switch(checked = softwareRendering, onCheckedChange = {
+                            toggleRendering()
+                            openPage(requestedUrl)
+                        })
+                    }
+                    TextButton(onClick = { showSettings = false; showEngineTest() }) { Text("ทดสอบ WebView และอินเทอร์เน็ต") }
+                    Text("รุ่นแก้จอขาว 0.1.1 • WebView: " + (WebView.getCurrentWebViewPackage()?.versionName ?: "ไม่ทราบ") +
                         " • " + pageStatus, style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = {
                         browser?.clearCache(true)
@@ -240,11 +258,19 @@ class MainActivity : ComponentActivity() {
         pageLoadProgress = 0
         error = null
         pageStatus = "กำลังโหลด " + (Uri.parse(url).host ?: "Facebook")
-        view.postDelayed({
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        handler.postDelayed({
             if (browser === view && token == loadSequence && !visibleContent && error == null) {
                 checkPageContent(view, token, true)
             }
         }, 30_000L)
+        handler.postDelayed({
+            if (browser === view && token == loadSequence && !visibleContent && error == null) {
+                pageStatus = "WebView ไม่ตอบสนองต่อการตรวจสอบ"
+                error = "โหลดหน้าไม่สำเร็จ กรุณาทดสอบ WebView"
+                pageLoadProgress = 100
+            }
+        }, 36_000L)
     }
 
     private fun checkPageContent(view: WebView, token: Long, finalCheck: Boolean) {
@@ -259,12 +285,18 @@ class MainActivity : ComponentActivity() {
         }
         // Read only a boolean about document visibility; never read or export account data.
         view.evaluateJavascript(
-            "(function(){var b=document.body;if(!b)return false;return !!(b.innerText.trim().length || b.querySelector('input,button,img,video,canvas,[role=button]'));})()"
+            "(function(){var b=document.body;if(!b)return false;var r=b.getBoundingClientRect();if(r.width<2||r.height<2)return false;var a=b.querySelectorAll('input,button,img,video,canvas,[role=button],p,a,h1,h2,span');for(var i=0;i<Math.min(a.length,1200);i++){var e=a[i],q=e.getBoundingClientRect(),s=getComputedStyle(e);if(q.width>4&&q.height>4&&q.bottom>0&&q.right>0&&q.top<innerHeight&&q.left<innerWidth&&s.display!='none'&&s.visibility=='visible'&&s.opacity!='0'&&(e.innerText&&e.innerText.trim()||/^(INPUT|IMG|VIDEO|CANVAS|BUTTON)$/.test(e.tagName)))return true;}return false;})()"
         ) { result ->
             if (browser !== view || token != loadSequence || error != null) return@evaluateJavascript
             if (result == "true") {
-                visibleContent = true
-                pageStatus = "พบเนื้อหาของเว็บไซต์"
+                view.postVisualStateCallback(token, object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) {
+                        if (browser !== view || requestId != loadSequence || error != null) return
+                        visibleContent = true
+                        pageStatus = "WebView พร้อมวาดเนื้อหา (หากยังขาว ให้ทดสอบการแสดงผล)"
+                        view.invalidate()
+                    }
+                })
             } else if (finalCheck) {
                 pageStatus = "หน้าเว็บว่าง หรือโหลดไม่ครบ"
                 error = "Facebook ยังไม่แสดงเนื้อหา ลองเปลี่ยนเว็บไซต์หรือตรวจสอบ Android System WebView"
@@ -289,7 +321,7 @@ class MainActivity : ComponentActivity() {
         val view = WebView(this)
         browser = view
         view.setBackgroundColor(AndroidColor.WHITE)
-        view.setLayerType(View.LAYER_TYPE_NONE, null)
+        view.setLayerType(if (softwareRendering) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_NONE, null)
         view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -334,7 +366,8 @@ class MainActivity : ComponentActivity() {
                 if (error != null) return
                 val token = loadSequence
                 v.postDelayed({ checkPageContent(v, token, false) }, 1200L)
-                v.postDelayed({ if (!visibleContent) checkPageContent(v, token, true) }, 8000L)
+                v.postDelayed({ if (!visibleContent) checkPageContent(v, token, false) }, 4000L)
+                v.postDelayed({ if (!visibleContent) checkPageContent(v, token, true) }, 15000L)
             }
             override fun onReceivedError(v: WebView, request: WebResourceRequest, failure: WebResourceError) {
                 if (request.isForMainFrame) {
@@ -408,6 +441,73 @@ class MainActivity : ComponentActivity() {
             view.postDelayed({ checkPageContent(view, token, false) }, 1500L)
         }
         return view
+    }
+
+    private fun toggleRendering() {
+        softwareRendering = !softwareRendering
+        getPreferences(MODE_PRIVATE).edit().putBoolean("softwareRendering", softwareRendering).apply()
+        browser?.setLayerType(if (softwareRendering) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_NONE, null)
+    }
+
+    private fun showEngineTest() {
+        if (engineDialog?.isShowing == true) return
+        val root = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(24, 16, 24, 8)
+        }
+        val status = android.widget.TextView(this).apply {
+            text = "ทดสอบภาพสีและข้อความใน WebView โดยไม่เชื่อมบัญชี Facebook"
+            setPadding(0, 0, 0, 12)
+        }
+        val probe = WebView(this).apply {
+            setBackgroundColor(AndroidColor.WHITE)
+            setLayerType(if (softwareRendering) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_NONE, null)
+            settings.javaScriptEnabled = false
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
+                override fun onPageFinished(view: WebView, url: String?) {
+                    status.text = "โหลดเสร็จแล้ว — โปรดดูว่ามีข้อความบนพื้นสีหรือหน้า Example Domain หรือไม่"
+                }
+                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                    if (request.isForMainFrame) status.text = "ทดสอบเครือข่ายไม่ผ่าน: " + error.errorCode
+                }
+            }
+        }
+        val height = (200 * resources.displayMetrics.density).toInt()
+        root.addView(status)
+        root.addView(probe, android.widget.LinearLayout.LayoutParams(-1, height))
+        fun localTest() {
+            status.text = "กำลังทดสอบการวาด HTML ภายในเครื่อง"
+            probe.loadDataWithBaseURL(null,
+                "<html><body style='background:#16734b;color:white;padding:20px;font:20px sans-serif'><h2>WebView OK</h2><p>Local rendering test</p></body></html>",
+                "text/html", "UTF-8", null)
+        }
+        root.addView(android.widget.Button(this).apply {
+            text = "ทดสอบภาพในเครื่อง"
+            setOnClickListener { localTest() }
+        })
+        root.addView(android.widget.Button(this).apply {
+            text = "ทดสอบอินเทอร์เน็ต (example.com)"
+            setOnClickListener {
+                status.text = "กำลังโหลดเว็บไซต์ทดสอบสาธารณะ"
+                probe.loadUrl("https://example.com/")
+            }
+        })
+        engineDialog = AlertDialog.Builder(this).setTitle("วิเคราะห์จอขาว")
+            .setView(root)
+            .setPositiveButton("ปิด", null)
+            .create().also { dialog ->
+                dialog.setOnDismissListener {
+                    (probe.parent as? ViewGroup)?.removeView(probe)
+                    probe.destroy()
+                    engineDialog = null
+                }
+                dialog.show()
+            }
+        localTest()
     }
 
     private fun askMediaPermission(request: PermissionRequest) {
@@ -485,6 +585,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         closeFullscreen()
         externalDialog?.dismiss()
+        engineDialog?.dismiss()
         fileCallback?.onReceiveValue(null)
         fileCallback = null
         mediaRequest?.deny()
